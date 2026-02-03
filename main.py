@@ -22,7 +22,9 @@ from data.threeaugment import new_data_aug_generator
 from engine import train_one_epoch, evaluate
 from losses import DistillationLoss
 
+from model import build
 import utils
+from utils import BF16Scaler as NativeScaler
 
 
 def get_args_parser():
@@ -145,7 +147,7 @@ def get_args_parser():
                         help='set BN layers to eval mode during finetuning.')
 
     # Dataset parameters
-    parser.add_argument('--data-path', default='/root/FastBaseline/data/imagenet', type=str,
+    parser.add_argument('--data-path', default='../imagenet', type=str,
                         help='dataset path')
     parser.add_argument('--data-set', default='IMNET', choices=['CIFAR', 'IMNET', 'INAT', 'INAT19'],
                         type=str, help='Image Net dataset path')
@@ -189,6 +191,7 @@ def get_args_parser():
     parser.add_argument('--insk_path', type=str, default=None)
 
     parser.add_argument('--amp', action='store_true')
+    parser.add_argument('--wandb-id', type=str, default=None, help='wandb run id to resume')
     return parser
 
 import wandb
@@ -198,7 +201,10 @@ def main(args):
     utils.init_distributed_mode(args)
 
     if utils.is_main_process() and not args.eval:
-        wandb.init(project=args.project, config=args)
+        if args.wandb_id:
+            wandb.init(project=args.project, id=args.wandb_id, resume="allow", config=args)
+        else:
+            wandb.init(project=args.project, config=args)
         wandb.run.log_code('model')
     if args.distillation_type != 'none' and args.finetune and not args.eval:
         raise NotImplementedError(
@@ -273,6 +279,7 @@ def main(args):
         args.model,
         num_classes=args.nb_classes,
         distillation=(args.distillation_type != 'none'),
+        deploy=args.deploy,
     )
 
     if args.finetune:
@@ -317,7 +324,10 @@ def main(args):
     linear_scaled_lr = args.lr * args.batch_size * utils.get_world_size() / 512.0
     args.lr = linear_scaled_lr
     optimizer = create_optimizer(args, model_without_ddp)
-    loss_scaler = NativeScaler()
+    if args.amp:
+        loss_scaler = utils.BF16Scaler()
+    else:
+        loss_scaler = NativeScaler()
 
     lr_scheduler, _ = create_scheduler(args, optimizer)
 
@@ -372,7 +382,7 @@ def main(args):
                 args.resume, map_location='cpu', check_hash=True)
         else:
             print("Loading local checkpoint at {}".format(args.resume))
-            checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True)
+            checkpoint = torch.load(args.resume, map_location='cpu', weights_only=False)
         if 'model' in checkpoint:
             msg = model_without_ddp.load_state_dict(checkpoint['model'])
         elif 'state_dict' in checkpoint:
@@ -437,7 +447,10 @@ def main(args):
                 }, checkpoint_path)
             remove_epoch = epoch - 3
             if remove_epoch >= 0 and utils.is_main_process():
-                os.remove(os.path.join(output_dir, 'checkpoint_'+str(remove_epoch)+'.pth'))
+                try:
+                    os.remove(os.path.join(output_dir, 'checkpoint_'+str(remove_epoch)+'.pth'))
+                except:
+                    print("No checkpoint found to remove at epoch {}.".format(remove_epoch))
 
         if max_accuracy < test_stats["acc1"]:
             utils.save_on_master({

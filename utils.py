@@ -257,7 +257,7 @@ def load_model(modelpath, model):
         nH1, L1 = relative_position_bias_table_pretrained.size()
         nH2, L2 = relative_position_bias_table_current.size()
         if nH1 != nH2:
-            logger.warning(f"Error in loading {k} due to different number of heads")
+            print(f"Error in loading {k} due to different number of heads")
         else:
             if L1 != L2:
                 # bicubic interpolate relative_position_bias_table if not match
@@ -270,3 +270,63 @@ def load_model(modelpath, model):
                     nH2, L2)     
     checkpoint['model'] = state_dict
     return checkpoint
+
+from timm.utils.clip_grad import dispatch_clip_grad
+
+def get_grad_norm(parameters, norm_type=2.0):
+    if isinstance(parameters, torch.Tensor):
+        parameters = [parameters]
+    parameters = [p for p in parameters if p.grad is not None]
+    norm_type = float(norm_type)
+    if len(parameters) == 0:
+        return torch.tensor(0.)
+    device = parameters[0].grad.device
+    total_norm = torch.norm(torch.stack([torch.norm(p.grad.detach(), norm_type).to(device) for p in parameters]), norm_type)
+    return total_norm
+
+class BF16Scaler:
+    state_dict_key = "amp_scaler"
+
+    def __init__(self, device='cuda'):
+        # BF16 Scaler configuration to act as a NaN skipper without scaling
+        scaler_args = dict(
+            init_scale=1.0,
+            growth_factor=1.0001,
+            backoff_factor=0.9999,
+            growth_interval=10_000,
+            enabled=True,
+        )
+        try:
+            self._scaler = torch.amp.GradScaler(device='cuda', **scaler_args)
+        except (AttributeError, TypeError) as e:
+            self._scaler = torch.cuda.amp.GradScaler(**scaler_args)
+
+    def __call__(
+            self,
+            loss,
+            optimizer,
+            clip_grad=None,
+            clip_mode='norm',
+            parameters=None,
+            create_graph=False,
+            need_update=True,
+    ):
+        self._scaler.scale(loss).backward(create_graph=create_graph)
+        norm = None
+        if need_update:
+            if clip_grad is not None:
+                assert parameters is not None
+                self._scaler.unscale_(optimizer)  # unscale the gradients of optimizer's assigned params in-place
+                parameters = list(parameters)
+                norm = dispatch_clip_grad(parameters, clip_grad, mode=clip_mode)
+                if norm is None:
+                    norm = get_grad_norm(parameters)
+            self._scaler.step(optimizer)
+            self._scaler.update()
+        return norm
+
+    def state_dict(self):
+        return self._scaler.state_dict()
+
+    def load_state_dict(self, state_dict):
+        self._scaler.load_state_dict(state_dict)

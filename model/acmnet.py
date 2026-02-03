@@ -514,12 +514,12 @@ def acmnet_b(num_classes=1000, distillation=False, pretrained=False, **kwargs):
     return model
 
 @register_model
-def egonet_t_distill(**kwargs):
+def acmnet_t_distill(**kwargs):
     kwargs["distillation"] = True
     return acmnet_t(**kwargs)
 
 @register_model
-def egonet_s_distill(**kwargs):
+def acmnet_s_distill(**kwargs):
     kwargs["distillation"] = True
     return acmnet_s(**kwargs)
 

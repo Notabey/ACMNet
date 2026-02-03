@@ -41,7 +41,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: DistillationLoss,
         if mixup_fn is not None:
             samples, targets = mixup_fn(samples, targets)
 
-        with torch.amp.autocast(enabled=amp_enable, device_type="cuda"):
+        with torch.amp.autocast(enabled=amp_enable, device_type="cuda", dtype=torch.bfloat16):
             outputs = model(samples)
             loss = criterion(samples, outputs, targets)
 
@@ -72,7 +72,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: DistillationLoss,
         
         metric_logger.update(loss=loss_value)
         metric_logger.update(grad_norm=grad_norm)
-        if amp_enable:
+        if amp_enable and not isinstance(loss_scaler, utils.BF16Scaler):
             metric_logger.update(loss_scale=int(loss_scale_value))
         metric_logger.update(lr=optimizer.param_groups[0]["lr"])
     # gather the stats from all processes
@@ -96,7 +96,7 @@ def evaluate(data_loader, model, device, amp_enable=False):
         target = target.to(device, non_blocking=True)
 
         # compute output
-        with torch.amp.autocast(enabled=amp_enable, device_type="cuda"):
+        with torch.amp.autocast(enabled=amp_enable, device_type="cuda", dtype=torch.bfloat16):
             output = model(images)
             loss = criterion(output, target)
 
