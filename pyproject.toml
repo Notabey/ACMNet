@@ -1,0 +1,12 @@
+[project]
+name = "acmnet"
+version = "0.1.0"
+description = "Official PyTorch implementation of ACMNet"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "timm",
+    "torch>=2.6.0",
+    "torchvision>=0.21.0",
+    "wandb",
+]
